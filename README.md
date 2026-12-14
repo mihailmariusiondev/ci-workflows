@@ -42,8 +42,12 @@ jobs:
 | `prod_python` | `3.14.7` | Python used in production: second test row, audit, smoke |
 | `min_python` | `3.12` | oldest supported Python: first test row |
 | `smoke` | `"$CMD" --help` | shell lines run after a fresh install, with the network cut |
+| `library` | `false` | no executable: the smoke job installs the repo fresh into a clean venv on `prod_python` and imports `module` instead of running `smoke` |
+| `module` | `""` | module imported in library mode (required there) |
 
 The smoke job installs the tool like a consumer would, from the checked-out commit without `uv.lock` (`uv tool install "git+file://$PWD@$GITHUB_SHA"`), then runs the lines under `sudo unshare -n`, which leaves the process with no network interface; it fails first if a request still gets out. A guard also fails the job when `pyproject.toml` or a PEP 723 script header has a `[tool.uv.sources]` entry with a `path`.
+
+apt installs retry the mirror three times and give up after 5 minutes.
 
 pip-audit skips requirements that are git URLs; those are not audited.
 
@@ -88,6 +92,16 @@ concurrency:
 jobs:
   secrets:
     uses: mihailmariusiondev/ci-workflows/.github/workflows/secrets.yml@v1
+```
+
+`secrets.yml` takes an optional `trufflehog_exclude`: newline-separated regexes of repo paths TruffleHog skips, for committed third-party files that hold vendor keys (for example a saved public web bundle). It does not change the gitleaks step.
+
+```yaml
+  secrets:
+    uses: mihailmariusiondev/ci-workflows/.github/workflows/secrets.yml@v1
+    with:
+      trufflehog_exclude: |
+        ^evidence/bundles/
 ```
 
 ## zizmor in callers
