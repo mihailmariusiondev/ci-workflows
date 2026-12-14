@@ -1,0 +1,144 @@
+name: python-cli
+on:
+  workflow_call:
+    inputs:
+      command:
+        description: Installed command name, used by the default smoke line
+        type: string
+        default: ""
+      apt:
+        description: Space-separated apt packages to install first
+        type: string
+        default: ""
+      prod_python:
+        description: Python the tool runs on in production
+        type: string
+        default: "3.14.7"
+      min_python:
+        description: Oldest Python the tool supports
+        type: string
+        default: "3.12"
+      smoke:
+        description: Shell lines run on the fresh install with the network cut ($CMD is the command input)
+        type: string
+        default: '"$CMD" --help'
+permissions:
+  contents: read
+env:
+  UV_NO_PROGRESS: "1"
+jobs:
+  test:
+    if: github.event_name != 'schedule'
+    name: test (python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(format('["{0}","{1}"]', inputs.min_python, inputs.prod_python)) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
+        with:
+          enable-cache: false
+      - name: Install apt packages
+        if: inputs.apt != ''
+        env:
+          APT: ${{ inputs.apt }}
+        run: |
+          read -ra pkgs <<<"$APT"
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends "${pkgs[@]}"
+      - name: Sync locked
+        env:
+          PY: ${{ matrix.python }}
+        run: uv sync --locked --python "$PY"
+      - run: uv run --locked pytest
+      - name: Command inventory
+        run: |
+          if [ -f scripts/command-inventory.py ]; then
+            uv run --locked python scripts/command-inventory.py --check
+          fi
+  lint:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
+        with:
+          enable-cache: false
+      - run: uvx ruff@0.17.7 check --no-cache --select E9,F63,F7,F82 .
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
+        with:
+          enable-cache: false
+      - name: Audit locked runtime dependencies
+        env:
+          PY: ${{ inputs.prod_python }}
+        run: |
+          # pip-audit 2.10.1 rejects `-r -`, so the requirements go through a file.
+          uv export --frozen --python "$PY" --no-dev --no-hashes --no-emit-project --output-file "$RUNNER_TEMP/req.txt"
+          uvx --python "$PY" pip-audit@2.10.1 -r "$RUNNER_TEMP/req.txt" --no-deps --disable-pip
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
+        with:
+          enable-cache: false
+      - name: No local uv sources
+        # The consumer machine installs without uv.lock or this checkout, so a path source breaks it.
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys, tomllib
+          bad = []
+          def check(name, data):
+              for dep, src in data.get("tool", {}).get("uv", {}).get("sources", {}).items():
+                  if isinstance(src, dict) and "path" in src:
+                      bad.append(f"{name}: [tool.uv.sources] {dep} uses a path")
+          check("pyproject.toml", tomllib.load(open("pyproject.toml", "rb")))
+          for f in subprocess.check_output(["git", "ls-files", "*.py"], text=True).split():
+              m = re.search(r"(?m)^# /// script$((?:\n#(?: .*)?$)+?)\n# ///$", open(f, encoding="utf-8").read())
+              if m:
+                  check(f, tomllib.loads("\n".join(l[2:] if l.startswith("# ") else l[1:] for l in m.group(1).strip("\n").split("\n"))))
+          print("\n".join(bad) or "ok")
+          sys.exit(bool(bad))
+          PY
+      - name: Install apt packages
+        if: inputs.apt != ''
+        env:
+          APT: ${{ inputs.apt }}
+        run: |
+          read -ra pkgs <<<"$APT"
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends "${pkgs[@]}"
+      - name: Install fresh, ignoring uv.lock
+        env:
+          PY: ${{ inputs.prod_python }}
+        run: uv tool install --python "$PY" "git+file://$PWD@$GITHUB_SHA"
+      - name: Smoke with the network cut
+        env:
+          CMD: ${{ inputs.command }}
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          printf '%s\n' "$SMOKE" > "$RUNNER_TEMP/smoke.sh"
+          bindir=$(uv tool dir --bin)
+          export PATH="$bindir:$PATH"
+          # A new network namespace has no interfaces; setpriv drops root again. The curl proves the cut.
+          sudo unshare -n setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups \
+            env "PATH=$PATH" "HOME=$HOME" "CMD=$CMD" \
+            bash -c 'if curl -sS --max-time 5 -o /dev/null https://pypi.org 2>/dev/null; then echo "network not cut"; exit 1; fi; exec bash -ex "$1"' _ "$RUNNER_TEMP/smoke.sh"

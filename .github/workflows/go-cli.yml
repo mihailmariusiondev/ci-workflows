@@ -1,0 +1,52 @@
+name: go-cli
+on:
+  workflow_call:
+    inputs:
+      check:
+        description: Vet and test line
+        type: string
+        default: make vet test
+      build:
+        description: Build line, must write the binary to $BIN
+        type: string
+        default: go build -trimpath -o "$BIN" .
+      smoke:
+        description: Line run on the built binary
+        type: string
+        default: '"$BIN" --help'
+      vuln:
+        description: Vulnerability scan line
+        type: string
+        default: govulncheck ./...
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Vet and test
+        env:
+          CHECK: ${{ inputs.check }}
+        run: bash -ec "$CHECK"
+      - name: Vulnerabilities
+        env:
+          VULN: ${{ inputs.vuln }}
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          PATH="$(go env GOPATH)/bin:$PATH" bash -ec "$VULN"
+      - name: Build and smoke
+        env:
+          BUILD: ${{ inputs.build }}
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          export BIN="$RUNNER_TEMP/bin/tool"
+          bash -ec "$BUILD"
+          bash -ec "$SMOKE"

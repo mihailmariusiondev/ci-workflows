@@ -1,0 +1,8 @@
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        mihailmariusiondev/*: ref-pin
+  # This repo's own ci.yml calls its sibling with the documented `./` form.
+  self-repository:
+    disable: true
