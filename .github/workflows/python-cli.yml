@@ -98,7 +98,12 @@ jobs:
         run: |
           # pip-audit 2.10.1 rejects `-r -`, so the requirements go through a file.
           uv export --frozen --python "$PY" --no-dev --no-hashes --no-emit-project --output-file "$RUNNER_TEMP/req.txt"
-          uvx --python "$PY" pip-audit@2.10.1 -r "$RUNNER_TEMP/req.txt" --no-deps --disable-pip
+          audit() { uvx --python "$PY" pip-audit@2.10.1 -r "$RUNNER_TEMP/req.txt" --no-deps --disable-pip "$@"; }
+          audit && exit 0
+          # Pillow <= 13.0.0, no fixed release: a crafted TIFF crashes a program that does ImageMath division. Let through alone, until the
+          # date or a fix version, and never in a repo that names ImageMath.
+          [[ "$(date +%F)" < 2027-02-01 ]] && ! git grep -qw ImageMath -- '*.py' &&
+            audit -f json | jq -e '[.dependencies[].vulns[]? | select((.aliases | index("GHSA-rr9w-vmjp-9cg9")) and .fix_versions == [] | not)] == []'
   smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

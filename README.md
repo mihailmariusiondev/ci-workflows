@@ -51,6 +51,8 @@ apt installs retry the mirror three times and give up after 5 minutes.
 
 pip-audit skips requirements that are git URLs; those are not audited.
 
+One advisory with no fixed release, GHSA-rr9w-vmjp-9cg9 (Pillow), does not fail the audit until 2027-02-01, unless the repo names `ImageMath`; it fails again as soon as a fix version is published.
+
 ## Go tool
 
 ```yaml
