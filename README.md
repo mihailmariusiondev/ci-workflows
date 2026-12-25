@@ -42,12 +42,12 @@ jobs:
 | `prod_python` | `3.14.7` | Python used in production: second test row, audit, smoke |
 | `min_python` | `3.12` | oldest supported Python: first test row |
 | `smoke` | `"$CMD" --help` | shell lines run after a fresh install, with the network cut |
-| `library` | `false` | no executable: the smoke job installs the repo fresh into a clean venv on `prod_python` and imports `module` instead of running `smoke` |
+| `library` | `false` | no executable: the smoke check installs the repo fresh into a clean venv on `prod_python` and imports `module` instead of running `smoke` |
 | `module` | `""` | module imported in library mode (required there) |
 
-The smoke job installs the tool like a consumer would, from the checked-out commit without `uv.lock` (`uv tool install "git+file://$PWD@$GITHUB_SHA"`), then runs the lines under `sudo unshare -n`, which leaves the process with no network interface; it fails first if a request still gets out. A guard also fails the job when `pyproject.toml` or a PEP 723 script header has a `[tool.uv.sources]` entry with a `path`.
+The smoke check installs the tool like a consumer would, from the checked-out commit without `uv.lock` (`uv tool install "git+file://$PWD@$GITHUB_SHA"`), then runs the lines under `sudo unshare -n`, which leaves the process with no network interface; it fails first if a request still gets out. A guard also fails it when `pyproject.toml` or a PEP 723 script header has a `[tool.uv.sources]` entry with a `path`.
 
-apt installs retry the mirror three times and give up after 5 minutes.
+apt installs retry the mirror three times and give up after 5 minutes; if that fails, the package lists are refreshed and the install is tried once more.
 
 pip-audit skips requirements that are git URLs; those are not audited.
 

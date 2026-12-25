@@ -64,22 +64,27 @@ jobs:
             sudo rm -f /var/lib/man-db/auto-update
             apt_install || { sudo apt-get -o Acquire::Retries=3 update -q && apt_install; }
           }
+          # shellcheck disable=SC2329
           need_apt() {
             until [ -f "$RUNNER_TEMP/apt.status" ]; do sleep 1; done
             [ "$(cat "$RUNNER_TEMP/apt.status")" = 0 ]
           }
           # Each Python gets its own copy of the checkout and its own HOME, as on separate runners.
+          # shellcheck disable=SC2329
           tests() {
             need_apt
             cp -a "$PWD" "$RUNNER_TEMP/src-$1"
             cd "$RUNNER_TEMP/src-$1"
             export UV_CACHE_DIR="$HOME/.cache/uv" UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python" HOME="$RUNNER_TEMP/home-$1"
+            export XDG_CONFIG_HOME="$HOME/.config"
             mkdir -p "$HOME"
             uv sync --locked --python "$1"
             uv run --locked pytest
             if [ -f scripts/command-inventory.py ]; then uv run --locked python scripts/command-inventory.py --check; fi
           }
+          # shellcheck disable=SC2329
           lint() { uvx ruff@0.17.7 check --no-cache --select E9,F63,F7,F82 .; }
+          # shellcheck disable=SC2329
           audit() {
             # pip-audit 2.10.1 rejects `-r -`, so the requirements go through a file.
             uv export --frozen --python "$PROD_PY" --no-dev --no-hashes --no-emit-project --output-file "$RUNNER_TEMP/req.txt"
@@ -87,9 +92,11 @@ jobs:
             pip_audit && exit 0
             # Pillow <= 13.0.0, no fixed release: a crafted TIFF crashes a program that does ImageMath division. Let through alone, until the
             # date or a fix version, and never in a repo that names ImageMath.
+            set +o pipefail  # pip-audit exits 1 on any finding; jq decides
             [[ "$(date +%F)" < 2027-02-01 ]] && ! git grep -qw ImageMath -- '*.py' &&
               pip_audit -f json | jq -e '[.dependencies[].vulns[]? | select((.aliases | index("GHSA-rr9w-vmjp-9cg9")) and .fix_versions == [] | not)] == []'
           }
+          # shellcheck disable=SC2329
           smoke() {
             # The consumer machine installs without uv.lock or this checkout, so a path source breaks it.
           python3 - <<'PY'
@@ -127,13 +134,14 @@ jobs:
 
           logs=$(mktemp -d)
           pids=() names=()
+          trap 'tail -n 40 "$logs"/*; exit 1' INT TERM  # cancelled or timed out: say what hung
           start() {
             names+=("$*")
             # A background job ignores Ctrl+C by default; tests that send it to themselves need it back.
             ( trap - INT QUIT; trap 'echo "$SECONDS" > "$logs/${#pids[@]}.s"' EXIT; set -euo pipefail; "$@" ) > "$logs/${#pids[@]}" 2>&1 &
             pids+=($!)
           }
-          ( status=1; trap 'echo "$status" > "$RUNNER_TEMP/apt.status"' EXIT; set -e; apt_packages; status=0 ) > "$logs/apt" 2>&1 &
+          ( status=1; trap 'echo "$status" > "$RUNNER_TEMP/apt.tmp"; mv "$RUNNER_TEMP/apt.tmp" "$RUNNER_TEMP/apt.status"' EXIT; set -e; apt_packages; status=0 ) > "$logs/apt" 2>&1 &
           apt=$!
           start audit
           start smoke
