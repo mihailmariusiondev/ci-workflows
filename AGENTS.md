@@ -1,5 +1,5 @@
 # ci-workflows
-Reusable GitHub Actions workflows that every own tool repo calls: secret scans, Python CLI checks, Go CLI checks. Callers pin `@v1`.
+Reusable GitHub Actions workflows for own tool repos: secret scans, Python CLI checks, Go CLI checks. Callers pin `@v1`.
 
 ## Commands
 | Task | Command |
