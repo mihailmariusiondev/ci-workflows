@@ -129,7 +129,8 @@ jobs:
           pids=() names=()
           start() {
             names+=("$*")
-            ( trap 'echo "$SECONDS" > "$logs/${#pids[@]}.s"' EXIT; set -euo pipefail; "$@" ) > "$logs/${#pids[@]}" 2>&1 &
+            # A background job ignores Ctrl+C by default; tests that send it to themselves need it back.
+            ( trap - INT QUIT; trap 'echo "$SECONDS" > "$logs/${#pids[@]}.s"' EXIT; set -euo pipefail; "$@" ) > "$logs/${#pids[@]}" 2>&1 &
             pids+=($!)
           }
           ( status=1; trap 'echo "$status" > "$RUNNER_TEMP/apt.status"' EXIT; set -e; apt_packages; status=0 ) > "$logs/apt" 2>&1 &
