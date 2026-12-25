@@ -35,15 +35,18 @@ permissions:
 env:
   UV_NO_PROGRESS: "1"
 jobs:
-  test:
-    if: github.event_name != 'schedule'
-    name: test (python ${{ matrix.python }})
+  # One job for every Python check, all at once: each job is billed as at least one whole minute, so five short jobs cost five.
+  python:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ${{ fromJSON(format('["{0}","{1}"]', inputs.min_python, inputs.prod_python)) }}
+    env:
+      APT: ${{ inputs.apt }}
+      CMD: ${{ inputs.command }}
+      LIBRARY: ${{ inputs.library }}
+      MODULE: ${{ inputs.module }}
+      MIN_PY: ${{ inputs.min_python }}
+      PROD_PY: ${{ inputs.prod_python }}
+      SMOKE: ${{ inputs.smoke }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -51,72 +54,44 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
         with:
           enable-cache: false
-      - name: Install apt packages
-        if: inputs.apt != ''
-        env:
-          APT: ${{ inputs.apt }}
-        timeout-minutes: 5
+      - name: Checks, all at once
         run: |
-          read -ra pkgs <<<"$APT"
-          sudo apt-get -o Acquire::Retries=3 update -q
-          sudo apt-get -o Acquire::Retries=3 install -yq --no-install-recommends "${pkgs[@]}"
-      - name: Sync locked
-        env:
-          PY: ${{ matrix.python }}
-        run: uv sync --locked --python "$PY"
-      - run: uv run --locked pytest
-      - name: Command inventory
-        run: |
-          if [ -f scripts/command-inventory.py ]; then
-            uv run --locked python scripts/command-inventory.py --check
-          fi
-  lint:
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
-        with:
-          enable-cache: false
-      - run: uvx ruff@0.17.7 check --no-cache --select E9,F63,F7,F82 .
-  audit:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
-        with:
-          enable-cache: false
-      - name: Audit locked runtime dependencies
-        env:
-          PY: ${{ inputs.prod_python }}
-        run: |
-          # pip-audit 2.10.1 rejects `-r -`, so the requirements go through a file.
-          uv export --frozen --python "$PY" --no-dev --no-hashes --no-emit-project --output-file "$RUNNER_TEMP/req.txt"
-          audit() { uvx --python "$PY" pip-audit@2.10.1 -r "$RUNNER_TEMP/req.txt" --no-deps --disable-pip "$@"; }
-          audit && exit 0
-          # Pillow <= 13.0.0, no fixed release: a crafted TIFF crashes a program that does ImageMath division. Let through alone, until the
-          # date or a fix version, and never in a repo that names ImageMath.
-          [[ "$(date +%F)" < 2027-02-01 ]] && ! git grep -qw ImageMath -- '*.py' &&
-            audit -f json | jq -e '[.dependencies[].vulns[]? | select((.aliases | index("GHSA-rr9w-vmjp-9cg9")) and .fix_versions == [] | not)] == []'
-  smoke:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
-        with:
-          enable-cache: false
-      - name: No local uv sources
-        # The consumer machine installs without uv.lock or this checkout, so a path source breaks it.
-        run: |
+          apt_packages() {
+            [ -n "$APT" ] || return 0
+            read -ra pkgs <<<"$APT"
+            # The image's package lists are usually fresh enough; refresh them only when the install fails.
+            apt_install() { sudo NEEDRESTART_SUSPEND=1 timeout 300 apt-get -o Acquire::Retries=3 -o Dpkg::Options::=--force-unsafe-io install -yq --no-install-recommends "${pkgs[@]}"; }
+            sudo rm -f /var/lib/man-db/auto-update
+            apt_install || { sudo apt-get -o Acquire::Retries=3 update -q && apt_install; }
+          }
+          need_apt() {
+            until [ -f "$RUNNER_TEMP/apt.status" ]; do sleep 1; done
+            [ "$(cat "$RUNNER_TEMP/apt.status")" = 0 ]
+          }
+          # Each Python gets its own copy of the checkout and its own HOME, as on separate runners.
+          tests() {
+            need_apt
+            cp -a "$PWD" "$RUNNER_TEMP/src-$1"
+            cd "$RUNNER_TEMP/src-$1"
+            export UV_CACHE_DIR="$HOME/.cache/uv" UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python" HOME="$RUNNER_TEMP/home-$1"
+            mkdir -p "$HOME"
+            uv sync --locked --python "$1"
+            uv run --locked pytest
+            if [ -f scripts/command-inventory.py ]; then uv run --locked python scripts/command-inventory.py --check; fi
+          }
+          lint() { uvx ruff@0.17.7 check --no-cache --select E9,F63,F7,F82 .; }
+          audit() {
+            # pip-audit 2.10.1 rejects `-r -`, so the requirements go through a file.
+            uv export --frozen --python "$PROD_PY" --no-dev --no-hashes --no-emit-project --output-file "$RUNNER_TEMP/req.txt"
+            pip_audit() { uvx --python "$PROD_PY" pip-audit@2.10.1 -r "$RUNNER_TEMP/req.txt" --no-deps --disable-pip "$@"; }
+            pip_audit && exit 0
+            # Pillow <= 13.0.0, no fixed release: a crafted TIFF crashes a program that does ImageMath division. Let through alone, until the
+            # date or a fix version, and never in a repo that names ImageMath.
+            [[ "$(date +%F)" < 2027-02-01 ]] && ! git grep -qw ImageMath -- '*.py' &&
+              pip_audit -f json | jq -e '[.dependencies[].vulns[]? | select((.aliases | index("GHSA-rr9w-vmjp-9cg9")) and .fix_versions == [] | not)] == []'
+          }
+          smoke() {
+            # The consumer machine installs without uv.lock or this checkout, so a path source breaks it.
           python3 - <<'PY'
           import re, subprocess, sys, tomllib
           bad = []
@@ -132,40 +107,50 @@ jobs:
           print("\n".join(bad) or "ok")
           sys.exit(bool(bad))
           PY
-      - name: Install apt packages
-        if: inputs.apt != ''
-        env:
-          APT: ${{ inputs.apt }}
-        timeout-minutes: 5
-        run: |
-          read -ra pkgs <<<"$APT"
-          sudo apt-get -o Acquire::Retries=3 update -q
-          sudo apt-get -o Acquire::Retries=3 install -yq --no-install-recommends "${pkgs[@]}"
-      - name: Install fresh and import (library)
-        if: inputs.library
-        env:
-          PY: ${{ inputs.prod_python }}
-          MODULE: ${{ inputs.module }}
-        run: |
-          test -n "$MODULE" || { echo "library needs the module input"; exit 1; }
-          uv venv --python "$PY" "$RUNNER_TEMP/venv"
-          uv pip install --python "$RUNNER_TEMP/venv/bin/python" "git+file://$PWD@$GITHUB_SHA"
-          "$RUNNER_TEMP/venv/bin/python" -c 'import importlib, sys; importlib.import_module(sys.argv[1])' "$MODULE"
-      - name: Install fresh, ignoring uv.lock
-        if: "!inputs.library"
-        env:
-          PY: ${{ inputs.prod_python }}
-        run: uv tool install --python "$PY" "git+file://$PWD@$GITHUB_SHA"
-      - name: Smoke with the network cut
-        if: "!inputs.library"
-        env:
-          CMD: ${{ inputs.command }}
-          SMOKE: ${{ inputs.smoke }}
-        run: |
-          printf '%s\n' "$SMOKE" > "$RUNNER_TEMP/smoke.sh"
-          bindir=$(uv tool dir --bin)
-          export PATH="$bindir:$PATH"
-          # A new network namespace has no interfaces; setpriv drops root again. The curl proves the cut.
-          sudo unshare -n setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups \
-            env "PATH=$PATH" "HOME=$HOME" "CMD=$CMD" \
-            bash -c 'if curl -sS --max-time 5 -o /dev/null https://pypi.org 2>/dev/null; then echo "network not cut"; exit 1; fi; exec bash -ex "$1"' _ "$RUNNER_TEMP/smoke.sh"
+            need_apt
+            if [ "$LIBRARY" = true ]; then
+              test -n "$MODULE" || { echo "library needs the module input"; return 1; }
+              uv venv --python "$PROD_PY" "$RUNNER_TEMP/venv"
+              uv pip install --python "$RUNNER_TEMP/venv/bin/python" "git+file://$PWD@$GITHUB_SHA"
+              "$RUNNER_TEMP/venv/bin/python" -c 'import importlib, sys; importlib.import_module(sys.argv[1])' "$MODULE"
+              return
+            fi
+            uv tool install --python "$PROD_PY" "git+file://$PWD@$GITHUB_SHA"
+            printf '%s\n' "$SMOKE" > "$RUNNER_TEMP/smoke.sh"
+            bindir=$(uv tool dir --bin)
+            export PATH="$bindir:$PATH"
+            # A new network namespace has no interfaces; setpriv drops root again. The curl proves the cut.
+            sudo unshare -n setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups \
+              env "PATH=$PATH" "HOME=$HOME" "CMD=$CMD" \
+              bash -c 'if curl -sS --max-time 5 -o /dev/null https://pypi.org 2>/dev/null; then echo "network not cut"; exit 1; fi; exec bash -ex "$1"' _ "$RUNNER_TEMP/smoke.sh"
+          }
+
+          logs=$(mktemp -d)
+          pids=() names=()
+          start() {
+            names+=("$*")
+            ( trap 'echo "$SECONDS" > "$logs/${#pids[@]}.s"' EXIT; set -euo pipefail; "$@" ) > "$logs/${#pids[@]}" 2>&1 &
+            pids+=($!)
+          }
+          ( status=1; trap 'echo "$status" > "$RUNNER_TEMP/apt.status"' EXIT; set -e; apt_packages; status=0 ) > "$logs/apt" 2>&1 &
+          apt=$!
+          start audit
+          start smoke
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
+            start lint
+            start tests "$MIN_PY"
+            [ "$PROD_PY" = "$MIN_PY" ] || start tests "$PROD_PY"
+          fi
+
+          failed=0
+          wait "$apt" || true
+          if [ -n "$APT" ]; then echo "::group::apt"; cat "$logs/apt"; echo "::endgroup::"; fi
+          for i in "${!pids[@]}"; do
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::${names[$i]} (exit $status, done at $(cat "$logs/$i.s")s)"
+            cat "$logs/$i"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then echo "::error::${names[$i]} failed with exit code $status"; failed=1; fi
+          done
+          exit "$failed"
