@@ -30,6 +30,14 @@ on:
         description: Module imported after the fresh install when `library` is true
         type: string
         default: ""
+      secrets:
+        description: Also scan the whole history for secrets here, in place of a second job that calls secrets.yml (a job is billed as at least one minute)
+        type: boolean
+        default: false
+      trufflehog_exclude:
+        description: As in secrets.yml
+        type: string
+        default: ""
 permissions:
   contents: read
 env:
@@ -47,10 +55,13 @@ jobs:
       MIN_PY: ${{ inputs.min_python }}
       PROD_PY: ${{ inputs.prod_python }}
       SMOKE: ${{ inputs.smoke }}
+      SECRETS: ${{ inputs.secrets }}
+      EXCLUDE: ${{ inputs.trufflehog_exclude }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.secrets && '0' || '1' }}
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
         with:
           enable-cache: false
@@ -132,6 +143,27 @@ jobs:
               bash -c 'if curl -sS --max-time 5 -o /dev/null https://pypi.org 2>/dev/null; then echo "network not cut"; exit 1; fi; exec bash -ex "$1"' _ "$RUNNER_TEMP/smoke.sh"
           }
 
+          # The same two scans as secrets.yml, with the same images.
+          # shellcheck disable=SC2329
+          gitleaks_scan() {
+            docker run --rm --network none -v "$PWD:/repo:ro" -w /repo \
+              -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+              ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+              git --log-opts=--all --redact=100 --no-banner .
+          }
+          # shellcheck disable=SC2329
+          trufflehog_scan() {
+            mount=() skip=()
+            if [ -n "$EXCLUDE" ]; then
+              printf '%s\n' "$EXCLUDE" > "$RUNNER_TEMP/exclude.txt"
+              mount=(-v "$RUNNER_TEMP/exclude.txt:/exclude.txt:ro")
+              skip=(--exclude-paths /exclude.txt)
+            fi
+            docker run --rm --network none -v "$PWD:/repo:ro" "${mount[@]}" \
+              ghcr.io/trufflesecurity/trufflehog@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452 \
+              git file:///repo --no-verification --no-update --fail --fail-on-scan-errors "${skip[@]}" --json >/dev/null
+          }
+
           logs=$(mktemp -d)
           pids=() names=()
           trap 'tail -n 40 "$logs"/*; exit 1' INT TERM  # cancelled or timed out: say what hung
@@ -143,6 +175,10 @@ jobs:
           }
           ( status=1; trap 'echo "$status" > "$RUNNER_TEMP/apt.tmp"; mv "$RUNNER_TEMP/apt.tmp" "$RUNNER_TEMP/apt.status"' EXIT; set -e; apt_packages; status=0 ) > "$logs/apt" 2>&1 &
           apt=$!
+          if [ "$SECRETS" = true ]; then
+            start gitleaks_scan
+            start trufflehog_scan
+          fi
           start audit
           start smoke
           if [ "$GITHUB_EVENT_NAME" != schedule ]; then
