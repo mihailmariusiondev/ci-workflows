@@ -30,7 +30,7 @@ jobs:
   secrets:
     uses: mihailmariusiondev/ci-workflows/.github/workflows/secrets.yml@v1
   python:
-    uses: mihailmariusiondev/ci-workflows/.github/workflows/python-cli.yml@v1
+    uses: mihailmariusiondev/ci-workflows/.github/workflows/python-cli.yml@v3
     with:
       command: mytool
       min_python: "3.12"
