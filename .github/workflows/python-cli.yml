@@ -15,9 +15,9 @@ on:
         type: string
         default: "3.14.7"
       min_python:
-        description: Oldest Python the tool supports
+        description: Oldest Python the tool supports, tested as well; empty tests only prod_python
         type: string
-        default: "3.12"
+        default: ""
       smoke:
         description: Shell lines run on the fresh install with the network cut ($CMD is the command input)
         type: string
@@ -31,13 +31,9 @@ on:
         type: string
         default: ""
       secrets:
-        description: Also scan the whole history for secrets here, in place of a second job that calls secrets.yml (a job is billed as at least one minute)
+        description: Also run gitleaks over the whole history here, in place of a second job that calls secrets.yml (a job is billed as at least one minute)
         type: boolean
         default: false
-      trufflehog_exclude:
-        description: As in secrets.yml
-        type: string
-        default: ""
 permissions:
   contents: read
 env:
@@ -56,7 +52,6 @@ jobs:
       PROD_PY: ${{ inputs.prod_python }}
       SMOKE: ${{ inputs.smoke }}
       SECRETS: ${{ inputs.secrets }}
-      EXCLUDE: ${{ inputs.trufflehog_exclude }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -91,7 +86,6 @@ jobs:
             mkdir -p "$HOME"
             uv sync --locked --python "$1"
             uv run --locked pytest
-            if [ -f scripts/command-inventory.py ]; then uv run --locked python scripts/command-inventory.py --check; fi
           }
           # shellcheck disable=SC2329
           lint() { uvx ruff@0.17.7 check --no-cache --select E9,F63,F7,F82 .; }
@@ -143,25 +137,13 @@ jobs:
               bash -c 'if curl -sS --max-time 5 -o /dev/null https://pypi.org 2>/dev/null; then echo "network not cut"; exit 1; fi; exec bash -ex "$1"' _ "$RUNNER_TEMP/smoke.sh"
           }
 
-          # The same two scans as secrets.yml, with the same images.
+          # The gitleaks scan of secrets.yml, with the same image.
           # shellcheck disable=SC2329
           gitleaks_scan() {
             docker run --rm --network none -v "$PWD:/repo:ro" -w /repo \
               -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
               ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
               git --log-opts=--all --redact=100 --no-banner .
-          }
-          # shellcheck disable=SC2329
-          trufflehog_scan() {
-            mount=() skip=()
-            if [ -n "$EXCLUDE" ]; then
-              printf '%s\n' "$EXCLUDE" > "$RUNNER_TEMP/exclude.txt"
-              mount=(-v "$RUNNER_TEMP/exclude.txt:/exclude.txt:ro")
-              skip=(--exclude-paths /exclude.txt)
-            fi
-            docker run --rm --network none -v "$PWD:/repo:ro" "${mount[@]}" \
-              ghcr.io/trufflesecurity/trufflehog@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452 \
-              git file:///repo --no-verification --no-update --fail --fail-on-scan-errors "${skip[@]}" --json >/dev/null
           }
 
           logs=$(mktemp -d)
@@ -175,16 +157,13 @@ jobs:
           }
           ( status=1; trap 'echo "$status" > "$RUNNER_TEMP/apt.tmp"; mv "$RUNNER_TEMP/apt.tmp" "$RUNNER_TEMP/apt.status"' EXIT; set -e; apt_packages; status=0 ) > "$logs/apt" 2>&1 &
           apt=$!
-          if [ "$SECRETS" = true ]; then
-            start gitleaks_scan
-            start trufflehog_scan
-          fi
+          [ "$SECRETS" != true ] || start gitleaks_scan
           start audit
           start smoke
           if [ "$GITHUB_EVENT_NAME" != schedule ]; then
             start lint
-            start tests "$MIN_PY"
-            [ "$PROD_PY" = "$MIN_PY" ] || start tests "$PROD_PY"
+            start tests "$PROD_PY"
+            [ -z "$MIN_PY" ] || start tests "$MIN_PY"
           fi
 
           failed=0

@@ -5,14 +5,14 @@ Reusable GitHub Actions workflows for small command-line tool repos, so each rep
 | Workflow | Does |
 |----------|------|
 | `secrets.yml` | gitleaks and trufflehog over the full git history, in offline containers pinned by digest |
-| `python-cli.yml` | tests on the oldest and the production Python, ruff syntax lint, pip-audit of the locked runtime dependencies, fresh-install smoke with the network cut |
+| `python-cli.yml` | tests on the production Python and, when named, the oldest one, ruff syntax lint, pip-audit of the locked runtime dependencies, fresh-install smoke with the network cut |
 | `go-cli.yml` | vet and test, govulncheck, build and smoke |
 
 Everything third-party is pinned by SHA or digest. Callers need only `contents: read`.
 
 ## Python tool
 
-Expects `pyproject.toml` and `uv.lock`. Runs `uv sync --locked`, `uv run --locked pytest` and, when `scripts/command-inventory.py` exists, its `--check`.
+Expects `pyproject.toml` and `uv.lock`. Runs `uv sync --locked` and `uv run --locked pytest`.
 
 ```yaml
 name: ci
@@ -33,14 +33,16 @@ jobs:
     uses: mihailmariusiondev/ci-workflows/.github/workflows/python-cli.yml@v1
     with:
       command: mytool
+      min_python: "3.12"
 ```
 
 | Input | Default | Meaning |
 |-------|---------|---------|
 | `command` | `""` | installed command, used by the default smoke line |
 | `apt` | `""` | space-separated apt packages installed before tests and smoke |
-| `prod_python` | `3.14.7` | Python used in production: second test row, audit, smoke |
-| `min_python` | `3.12` | oldest supported Python: first test row |
+| `prod_python` | `3.14.7` | Python used in production: tests, audit, smoke |
+| `min_python` | `""` | oldest supported Python: tested as well when set |
+| `secrets` | `false` | also run gitleaks over the full history in this job, in place of the `secrets.yml` job |
 | `smoke` | `"$CMD" --help` | shell lines run after a fresh install, with the network cut |
 | `library` | `false` | no executable: the smoke check installs the repo fresh into a clean venv on `prod_python` and imports `module` instead of running `smoke` |
 | `module` | `""` | module imported in library mode (required there) |
