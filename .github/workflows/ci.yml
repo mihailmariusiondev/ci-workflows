@@ -1,3 +1,4 @@
+# test: cd "$(git rev-parse --show-toplevel)" && v=$(sed -n 's/^"pypi:zizmor" = { version = "\([0-9.]*\)".*/\1/p' ~/.config/mise/config.toml) && ! grep -rhoE 'zizmor@[0-9.]+' .github/workflows AGENTS.md | grep -vxF "zizmor@$v"
 name: ci
 on: [push, pull_request]
 permissions:
